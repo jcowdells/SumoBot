@@ -5,7 +5,7 @@ import time
 import pygame  # Installed as pygame-ce, but still imported as pygame.
 
 # This must match local_ip in the Arduino code. Set it once for your hotspot.
-UDP_IP = "10.42.0.133"
+UDP_IP = "192.168.137.133"
 UDP_PORT = 100  # Must match localPort in the Arduino code.
 
 
@@ -76,8 +76,10 @@ class AxisCorrection:
 # mapping from -1.0 to 1.0 -> 0.0 to 1.0 using different methods.
 class AxisMap:
     DEFAULT = lambda k: k
+    REVERSE_DEFAULT = lambda k: -k
     LINEAR = lambda k: (k + 1.0) * 0.5
     REVERSE_LINEAR = lambda k: (1.0 - k) * 0.5
+    LINEAR_MIN = lambda m: lambda k: 0.0 if k == -1.0 else m + (1.0 - m) * AxisMap.LINEAR(k)
     QUADRATIC = lambda k: ((k * (k + 2.0)) + 1.0) * 0.25
 
 
@@ -104,8 +106,11 @@ class Controller:
     @staticmethod
     def __check_range(axis, a, b):
         axis_range = axis.get_range()
-        if abs(a - axis_range[0]) > Controller.EPSILON: return False
-        if abs(b - axis_range[1]) > Controller.EPSILON: return False
+        if axis_range[0] > axis_range[1]:
+            axis_range = (axis_range[1], axis_range[0])
+        print(axis_range)
+        if axis_range[0] < a: return False
+        if axis_range[1] > b: return False
         return True
 
     def __init__(self, joystick, fwrd_axis: Axis, bkwd_axis: Axis, turn_axis: Axis, flip_button):
@@ -142,18 +147,19 @@ class Controller:
 
         strength = fwrd - bkwd
 
-        if strength != 0:
-            # at 0 turn, left and right = 1.0
-            # at -1.0 turn, left = -1.0, right = 1.0
-            # at 1.0 turn, left = 1.0, right = -1.0
-            left = strength * (1.0 + 2.0 * min(turn, 0.0))
-            right = strength * (1.0 + 2.0 * min(-turn, 0.0))
-        else:
-            left = turn
-            right = -turn
+        # at 0 turn, left and right = 1.0
+        # at -1.0 turn, left = -1.0, right = 1.0
+        # at 1.0 turn, left = 1.0, right = -1.0
+        left = strength * (1.0 + 2.0 * min(turn, 0.0))
+        right = strength * (1.0 + 2.0 * min(-turn, 0.0))
 
         DATA.left = int(left * 127.0)
         DATA.right = int(right * 127.0)
+
+        if self.__joystick.get_button(self.__flip_button):
+            DATA.ch1 = 180
+        else:
+            DATA.ch1 = 90
 
         print_packet()
 
@@ -172,9 +178,10 @@ def main():
     joysticks = dict()
 
     # adjusting axes for
-    fwrd_axis = Axis(5, AxisMap.LINEAR, AxisCorrection.MAX_CORRECTION(0.800))
-    bkwd_axis = Axis(2, AxisMap.LINEAR, AxisCorrection.MAX_CORRECTION(0.420))
-    turn_axis = Axis(0, AxisMap.DEFAULT, AxisCorrection.DEADZONE(0.100))
+    fwrd_axis = Axis(5, AxisMap.LINEAR_MIN(0.4), AxisCorrection.MAX_CORRECTION(0.800))
+    bkwd_axis = Axis(4, AxisMap.LINEAR_MIN(0.4), AxisCorrection.MAX_CORRECTION(0.420))
+    turn_axis = Axis(0, AxisMap.REVERSE_DEFAULT, AxisCorrection.DEADZONE(0.100))
+    flip_button = 0
 
     controller_id = 0
 
@@ -190,7 +197,7 @@ def main():
                     # This event will be generated when the program starts for every
                     # joystick, filling up the list without needing to create them manually.
                     joy = pygame.joystick.Joystick(event.device_index)
-                    joysticks[joy.get_instance_id()] = Controller(joy, fwrd_axis, bkwd_axis, turn_axis, None)
+                    joysticks[joy.get_instance_id()] = Controller(joy, fwrd_axis, bkwd_axis, turn_axis, flip_button)
                     print(f"Joystick {joy.get_instance_id()} connencted")
 
                 if event.type == pygame.JOYDEVICEREMOVED:
@@ -210,7 +217,7 @@ def main():
                 sock.sendto(packet, (UDP_IP, UDP_PORT))
                 previous_packet = packet
                 last_sent = now
-            clock.tick(60)  # Check keys often, without using an entire CPU core.
+            clock.tick(120)  # Check keys often, without using an entire CPU core.
     finally:
         sock.close()
         pygame.quit()
@@ -413,7 +420,7 @@ if __name__ == "__main__":
         elif args[0] == "main":
             main()
         elif args[0] == "original":
-            main_orginal()
+            main_original()
         else:
             print("$ >> invalid, type help for list of commands")
             invalid = True
